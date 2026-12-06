@@ -1,97 +1,117 @@
-# AgroConnect
+#  AgroConnect
 
-A farmer portal built with Flask and PostgreSQL. Farmers can register, log in, run simple farm tools, save their reports, and view charts of their data.
+A farmer portal for crop, soil and irrigation planning, with saved reports and an analytics dashboard.
+
+![Python](https://img.shields.io/badge/Python-3.10+-blue)
+![Flask](https://img.shields.io/badge/Flask-backend-black)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-database-336791)
+![Plotly](https://img.shields.io/badge/Plotly.js-charts-3F4F75)
 
 ## Features
 
-- Register and log in (passwords are hashed)
-- Dashboard with your farm profile
-- Tools: soil health, crop recommendation, yield prediction, irrigation, weather
-- Farm reports: every analysis you run is saved and can be viewed later. Export available in Excel and PDF formats.
-- Real-time weather data and 5-day forecast powered by Open-Meteo, with dynamic geocoded location labels and emoji-based forecast icons.
-- Smart forms: Auto-fill inputs from your user profile and live weather data.
-- Profile Management: In-app "Edit Profile" modal with automatic location-cache invalidation.
-- Report Management: Filter reports by analysis type and seamlessly delete outdated reports.
-- REST API Validation: Strict backend checks and centralized JSON error handling.
-- Analytics page with 4 interactive charts (Plotly)
+- **Crop, soil and irrigation tools** – enter field details and get recommendations
+- **Live weather** – real-time data from the Open-Meteo API
+- **Saved reports** – save, filter and delete past reports
+- **Export** – download any report as Excel or PDF
+- **Analytics dashboard** – four interactive Plotly charts built from your own data
+- **Accounts** – sign up, log in, edit profile; forms autofill from your profile
+- **Private data** – every user sees only their own records
 
 ## Tech Stack
 
-- Backend: Python, Flask, Flask-SQLAlchemy, Flask-Login, Flask-Bcrypt
-- Database: PostgreSQL
-- Frontend: HTML, CSS, JavaScript, Plotly.js
+| Layer | Tools |
+|---|---|
+| Backend | Flask, Flask-SQLAlchemy, Flask-Login |
+| Database | PostgreSQL |
+| Frontend | HTML, CSS, Vanilla JavaScript, Plotly.js |
+| External API | Open-Meteo |
+
+## Screenshots
+
+> Add screenshots to a `screenshots/` folder and link them here.
+
+| Dashboard | Report |
+|---|---|
+| ![Dashboard](screenshots/dashboard.png) | ![Report](screenshots/report.png) |
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.10+
+- PostgreSQL
+
+### Setup
+
+```bash
+# 1. Clone
+git clone https://github.com/dhruvi698/Agroconnect.git
+cd Agroconnect
+
+# 2. Virtual environment
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+
+# 3. Install dependencies
+pip install -r requirements.txt
+```
+
+### Database
+
+```bash
+psql -U postgres -c "CREATE DATABASE agroconnect;"
+```
+
+### Environment
+
+Create a `.env` file in the project root:
+
+```env
+SECRET_KEY=your-secret-key
+DATABASE_URL=postgresql://postgres:your-password@localhost:5432/agroconnect
+```
+
+### Run
+
+```bash
+python app.py
+```
+
+Open http://127.0.0.1:5000
 
 ## Project Structure
 
 ```
-agroconnect/
-├── backend/
-│   ├── app.py          # Flask app and API routes
-│   ├── models.py       # User and AnalysisReport tables
-│   └── test_api.py
-├── frontend/
-│   ├── templates/      # HTML pages
-│   └── static/         # CSS, JS, images
-├── extra/              # Project notes
+Agroconnect/
+├── app.py
+├── models.py
 ├── requirements.txt
-├── start.sh            # One-command run script
-└── .env.example
+├── templates/
+├── static/
+│   ├── css/
+│   └── js/
+└── README.md
 ```
 
-## How to Run
+## How It Works
 
-You need Python 3 and PostgreSQL installed.
+1. A user signs up and logs in.
+2. They run a crop, soil or irrigation tool and save the result as a report.
+3. Reports are stored in PostgreSQL, linked to that user.
+4. The dashboard reads only that user's reports and draws the charts.
+5. Any report can be exported to Excel or PDF.
 
-**1. Clone the project**
-```bash
-git clone https://github.com/<your-username>/agroconnect.git
-cd agroconnect
-```
+## Roadmap
 
-**2. Create the database**
-```bash
-createdb agroconnect
-```
+- [ ] Deployment (Render / Railway)
+- [ ] Multi-language support
+- [ ] Crop price trends
 
-**3. Set up environment variables**
-```bash
-cp .env.example .env
-```
-Open `.env` and set your own `SECRET_KEY` and `DATABASE_URL`.
+## Author
 
-**4. Start the app**
-```bash
-bash start.sh
-```
-This creates a virtual environment, installs the packages, and starts the server. Tables are created automatically on first run.
+**Dhruvi** – B.Tech AIML, Nirma University
+[GitHub](https://github.com/dhruvi698)
 
-**5. Open in browser**
+## License
 
-http://127.0.0.1:5000
-
-## Pages
-
-| Page | URL |
-|------|-----|
-| Home | `/` |
-| Login / Register | `/login`, `/register` |
-| Dashboard | `/dashboard` |
-| Soil Health | `/soil-health` |
-| Crop Recommendation | `/crop-rec` |
-| Yield Prediction | `/yield-prediction` |
-| Irrigation | `/irrigation` |
-| Weather | `/weather` |
-| Farm Reports | `/farm-reports` |
-| Analytics | `/analytics` |
-
-## Database Migrations
-
-If you are updating from an earlier version, you may need to add the `latitude` and `longitude` columns manually since `db.create_all()` does not alter existing tables. Run this in your PostgreSQL database:
-
-```sql
-ALTER TABLE users ADD COLUMN latitude FLOAT, ADD COLUMN longitude FLOAT;
-```
-
-## Notes
-
-Built as a university project (OST practicals).
+Released for academic use. Add a `LICENSE` file if you want to open it up.
