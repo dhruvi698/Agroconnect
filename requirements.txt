@@ -4,7 +4,7 @@ Flask-Login
 Flask-Bcrypt
 python-dotenv
 psycopg2-binary
-psycopg[binary]
-openpyxl
-reportlab
-requests
+scikit-learn
+pandas
+numpy
+joblib

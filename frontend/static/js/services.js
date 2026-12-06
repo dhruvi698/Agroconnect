@@ -1,31 +1,9 @@
 document.addEventListener('DOMContentLoaded', async function() {
     let currentUser = null;
-    let weatherDataCache = null;
-    let userReports = [];
-    
-    window.getWeatherData = async function(force = false) {
-        if (weatherDataCache && !force) return weatherDataCache;
-        try {
-            const res = await fetch('/api/weather');
-            const data = await res.json();
-            weatherDataCache = data;
-            return data;
-        } catch(e) {
-            console.error("Weather fetch error:", e);
-            return { success: false, error: 'Network error.' };
-        }
-    };
-
     try {
         const res = await fetch('/api/user/profile');
         const data = await res.json();
         if(data.success) { currentUser = data.user; }
-    } catch(e) { console.error(e); }
-    
-    try {
-        const repRes = await fetch('/api/reports');
-        const repData = await repRes.json();
-        if(repData.success) { userReports = repData.reports; }
     } catch(e) { console.error(e); }
 
     function saveAnalysis(type, inputs, results) {
@@ -66,40 +44,21 @@ document.addEventListener('DOMContentLoaded', async function() {
         const cropInput = document.getElementById('y-crop');
         const otherInput = document.getElementById('y-crop-other');
         
-        if (currentUser) {
-            if (sizeInput) sizeInput.value = currentUser.size;
-            
-            if (cropInput) {
-                const options = Array.from(cropInput.options).map(o => o.value);
-                if (options.includes(currentUser.crop)) {
-                    cropInput.value = currentUser.crop;
-                } else {
-                    cropInput.value = 'Other';
-                    if (otherInput) {
-                        otherInput.style.display = 'block';
-                        otherInput.value = currentUser.crop;
-                        otherInput.setAttribute('required', 'true');
-                    }
-                }
-            }
-        }
-        
-        // Auto-fill weather
-        getWeatherData().then(data => {
-            if(data && data.success) {
-                const rainInput = document.getElementById('y-rain');
-                if(rainInput) {
-                    rainInput.value = data.data.daily.precipitation_probability_max[0] || 0;
-                    // Add hint
-                    const hint = document.createElement('small');
-                    hint.style.color = '#7f8c8d';
-                    hint.textContent = ' (Auto-filled from today\'s weather)';
-                    rainInput.parentNode.appendChild(hint);
-                }
-            }
-        });
+        if (sizeInput) sizeInput.value = currentUser.size;
         
         if (cropInput) {
+            const options = Array.from(cropInput.options).map(o => o.value);
+            if (options.includes(currentUser.crop)) {
+                cropInput.value = currentUser.crop;
+            } else {
+                cropInput.value = 'Other';
+                if (otherInput) {
+                    otherInput.style.display = 'block';
+                    otherInput.value = currentUser.crop;
+                    otherInput.setAttribute('required', 'true');
+                }
+            }
+            
             cropInput.addEventListener('change', function() {
                 if (cropInput.value === 'Other') {
                     if (otherInput) {
@@ -144,19 +103,6 @@ document.addEventListener('DOMContentLoaded', async function() {
     // --- PREFILL & LOGIC FOR SOIL HEALTH ---
     const sForm = document.getElementById('soil-form');
     if (sForm) {
-        // Auto-fill from previous reports
-        const lastSoil = userReports.find(r => r.type === 'Soil Health');
-        if (lastSoil && lastSoil.input) {
-            const phInput = document.getElementById('soil-ph');
-            if (phInput && lastSoil.input.ph) {
-                phInput.value = lastSoil.input.ph;
-                const hint = document.createElement('small');
-                hint.style.color = '#7f8c8d';
-                hint.textContent = ' (Auto-filled from previous report)';
-                phInput.parentNode.appendChild(hint);
-            }
-        }
-        
         sForm.addEventListener('submit', function(e) {
             e.preventDefault();
             const ph = parseFloat(document.getElementById('soil-ph').value) || 6.5;
@@ -203,13 +149,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     const iForm = document.getElementById('irrigation-form');
     if (iForm) {
         const sizeInput = document.getElementById('i-size');
-        if (currentUser && sizeInput) {
-            sizeInput.value = currentUser.size;
-            const hint = document.createElement('small');
-            hint.style.color = '#7f8c8d';
-            hint.textContent = ' (Auto-filled from your profile)';
-            sizeInput.parentNode.appendChild(hint);
-        }
+        if (sizeInput) sizeInput.value = currentUser.size;
 
         iForm.addEventListener('submit', function(e) {
             e.preventDefault();
@@ -261,83 +201,71 @@ document.addEventListener('DOMContentLoaded', async function() {
         });
     }
 
-    // --- PREFILL & LOGIC FOR CROP REC ---
+    // --- PREFILL & LOGIC FOR CROP REC (MACHINE LEARNING) ---
     const cForm = document.getElementById('crop-form');
     if (cForm) {
-        const seasonEl = document.getElementById('c-season');
-        const tempEl = document.getElementById('c-temp');
-        const humEl = document.getElementById('c-hum');
-        const rainEl = document.getElementById('c-rain');
-        
-        // Season from month
-        if (seasonEl) {
-            const m = new Date().getMonth() + 1; // 1-12
-            if (m >= 6 && m <= 10) seasonEl.value = 'Kharif (Monsoon)';
-            else if (m >= 11 || m <= 3) seasonEl.value = 'Rabi (Winter)';
-            else seasonEl.value = 'Zaid (Summer)';
-        }
-        
-        // Weather
-        getWeatherData().then(data => {
-            if(data && data.success) {
-                if(tempEl) {
-                    tempEl.value = data.data.current.temperature_2m;
-                    const hint = document.createElement('small');
-                    hint.style.color = '#7f8c8d';
-                    hint.textContent = ' (Auto-filled from today\'s weather)';
-                    tempEl.parentNode.appendChild(hint);
-                }
-                if(humEl) {
-                    humEl.value = data.data.current.relative_humidity_2m;
-                }
-                if(rainEl) {
-                    rainEl.value = data.data.daily.precipitation_probability_max[0] || 0;
-                }
-            }
-        });
-        
-        cForm.addEventListener('submit', function(e) {
+        cForm.addEventListener('submit', async function(e) {
             e.preventDefault();
-            document.getElementById('crop-placeholder').style.display = 'none';
-            document.getElementById('crop-result').style.display = 'block';
             
-            const seasonEl = document.getElementById('c-season');
-            const season = seasonEl ? seasonEl.value : '';
+            const btn = document.getElementById('crop-submit-btn') || cForm.querySelector('button[type="submit"]');
+            const originalBtnText = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<span>Analyzing with ML Model...</span> <span>⏳</span>';
             
-            const recEl = document.getElementById('res-rec');
-            const timeEl = document.getElementById('res-time');
-            const confEl = document.getElementById('res-conf');
+            const nVal = parseFloat(document.getElementById('c-n')?.value) || 80.0;
+            const pVal = parseFloat(document.getElementById('c-p')?.value) || 45.0;
+            const kVal = parseFloat(document.getElementById('c-k')?.value) || 40.0;
+            const phVal = parseFloat(document.getElementById('c-ph')?.value) || 6.5;
+            const tempVal = parseFloat(document.getElementById('c-temp')?.value) || 26.5;
+            const humVal = parseFloat(document.getElementById('c-hum')?.value) || 80.0;
+            const rainVal = parseFloat(document.getElementById('c-rain')?.value) || 200.0;
+            const soilVal = document.getElementById('c-soil')?.value || 'Loamy';
+            const seasonVal = document.getElementById('c-season')?.value || 'Kharif';
             
-            let recCrop = 'Wheat';
-            let conf = '92%';
-            let time = 'November to December';
-            
-            if (season.includes('Kharif')) {
-                recCrop = 'Rice (Paddy)'; conf = '96.5%'; time = 'June to July';
-            } else if (season.includes('Rabi')) {
-                recCrop = 'Wheat'; conf = '92.1%'; time = 'November to December';
-            } else if (season.includes('Zaid')) {
-                recCrop = 'Watermelon / Cucumber'; conf = '88.4%'; time = 'March to April';
+            try {
+                const response = await fetch('/api/crop-rec/predict', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        n: nVal,
+                        p: pVal,
+                        k: kVal,
+                        ph: phVal,
+                        temperature: tempVal,
+                        humidity: humVal,
+                        rainfall: rainVal,
+                        soil: soilVal,
+                        season: seasonVal
+                    })
+                });
+                
+                const data = await response.json();
+                
+                document.getElementById('crop-placeholder').style.display = 'none';
+                document.getElementById('crop-result').style.display = 'block';
+                
+                const recEl = document.getElementById('res-rec');
+                const timeEl = document.getElementById('res-time');
+                const confEl = document.getElementById('res-conf');
+                const reasonEl = document.getElementById('res-reason');
+                
+                if (data.success) {
+                    if (recEl) { recEl.textContent = data.recommended_crop; recEl.style.color = '#2ecc71'; }
+                    if (confEl) { confEl.textContent = data.confidence; confEl.style.color = '#2ecc71'; }
+                    if (timeEl) { timeEl.textContent = data.sowing_time; timeEl.style.color = '#333'; }
+                    if (reasonEl) { reasonEl.textContent = data.reason; reasonEl.style.color = '#333'; }
+                    
+                    showToast(`🤖 AI Model predicted: <strong>${data.recommended_crop}</strong> (${data.confidence})`);
+                } else {
+                    alert('Prediction error: ' + (data.message || 'Unable to predict'));
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('❌ Server error during ML prediction.');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = originalBtnText;
             }
-            
-            const reasonEl = document.getElementById('res-reason');
-            let reasonStr = 'Optimal based on seasonal constraints and average temperature.';
-            
-            if (season.includes('Kharif')) {
-                reasonStr = 'High humidity and rainfall during Kharif season are ideal for Rice.';
-            } else if (season.includes('Rabi')) {
-                reasonStr = 'Lower temperatures and moderate water availability suit Wheat perfectly.';
-            } else if (season.includes('Zaid')) {
-                reasonStr = 'Warm, dry weather is optimal for short-duration crops like Watermelon.';
-            }
-
-            if (recEl) { recEl.textContent = recCrop; recEl.style.color = '#2ecc71'; }
-            if (timeEl) { timeEl.textContent = time; timeEl.style.color = '#333'; }
-            if (confEl) { confEl.textContent = conf; confEl.style.color = '#333'; }
-            if (reasonEl) { reasonEl.textContent = reasonStr; reasonEl.style.color = '#333'; }
-            
-            showToast('✅ Analysis completed successfully.');
-            saveAnalysis('Crop Recommendation', { season: season }, { recommended_crop: recCrop, confidence: conf, time: time, reason: reasonStr });
         });
     }
 });

@@ -96,15 +96,6 @@ p, label, input, select, option, span {
     font-weight: 400;
 }
 
-p {
-    margin-bottom: 1rem;
-}
-
-h1, h2, h3, h4, h5, h6 {
-    margin-top: 0;
-    margin-bottom: 0.5rem;
-}
-
 .theme-toggle {
     background: none;
     border: 1px solid var(--color-border);
@@ -305,8 +296,6 @@ header {
 
 nav ul {
     list-style: none;
-    padding: 0;
-    margin: 0;
     display: flex;
     gap: 2rem;
     align-items: center;
@@ -727,6 +716,42 @@ footer {
         background-color: rgba(255, 255, 255, 0.1);
     }
 
+    .dropdown {
+        width: 100%;
+        display: block;
+    }
+
+    .dropdown-content {
+        position: static;
+        transform: none !important;
+        box-shadow: none;
+        border: none;
+        background-color: rgba(255, 255, 255, 0.08);
+        border-radius: var(--radius);
+        margin: 0.25rem 0 0.5rem 0;
+        padding: 0.25rem 0;
+        min-width: 100%;
+        opacity: 1;
+        visibility: visible;
+        display: none;
+        pointer-events: auto;
+    }
+
+    .dropdown.open .dropdown-content {
+        display: block;
+    }
+
+    .dropdown-content a {
+        color: #ffffff !important;
+        padding: 10px 24px !important;
+        font-size: 0.95rem;
+    }
+
+    .dropdown-content a:hover {
+        background-color: rgba(255, 255, 255, 0.15);
+        color: #ffffff !important;
+    }
+
     .footer-inner {
         flex-direction: column;
         text-align: center;
@@ -931,15 +956,27 @@ footer {
     left: 50%;
     transform: translateX(-50%);
     background-color: var(--color-surface);
-    min-width: 220px;
-    box-shadow: var(--shadow-lg);
+    min-width: 230px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.16);
     border-radius: var(--radius);
     padding: 0.5rem 0;
-    z-index: 1001;
+    z-index: 9999;
     border: 1px solid var(--color-border);
     opacity: 0;
-    transition: opacity 0.3s ease, transform 0.3s ease;
-    margin-top: 15px;
+    visibility: hidden;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    pointer-events: none;
+}
+
+/* Invisible bridge so mouse moving from button to menu never breaks hover */
+.dropdown-content::before {
+    content: '';
+    position: absolute;
+    top: -15px;
+    left: 0;
+    right: 0;
+    height: 18px;
+    background: transparent;
 }
 
 .dropdown-content a {
@@ -949,17 +986,70 @@ footer {
     display: block;
     border-bottom: none !important;
     font-weight: 500 !important;
+    font-size: 0.95rem;
+    transition: background-color 0.2s, color 0.2s, padding-left 0.2s;
 }
 
 .dropdown-content a:hover {
-    background-color: rgba(76, 175, 80, 0.08);
+    background-color: rgba(76, 175, 80, 0.12);
     color: var(--color-primary-dark) !important;
+    padding-left: 24px !important;
 }
 
-.dropdown:hover .dropdown-content {
+/* Open on hover AND on click/active (.open) */
+.dropdown:hover .dropdown-content,
+.dropdown.open .dropdown-content {
     display: block;
     opacity: 1;
-    transform: translateX(-50%) translateY(0);
+    visibility: visible;
+    transform: translateX(-50%) translateY(4px);
+    pointer-events: auto;
+}
+
+/* Quick Services Navigation Grid */
+.quick-services-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1rem;
+}
+
+.service-quick-card {
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    padding: 1.25rem 1rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    text-decoration: none;
+    color: var(--color-text);
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.service-quick-card:hover {
+    transform: translateY(-4px);
+    box-shadow: var(--shadow-md);
+    border-color: var(--color-primary-light);
+    color: var(--color-primary-dark);
+}
+
+.service-quick-card .service-icon {
+    font-size: 1.8rem;
+    margin-bottom: 0.25rem;
+}
+
+.service-quick-card .service-title {
+    font-weight: 700;
+    font-size: 1rem;
+    color: var(--color-primary-dark);
+}
+
+.service-quick-card .service-desc {
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
 }
 
 nav ul {
@@ -1000,86 +1090,3 @@ nav ul li a.nav-register-btn:hover {
 .badge-info { display: flex; flex-direction: column; }
 .badge-label { font-size: 0.85rem; color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 0.2rem; }
 .badge-value { font-size: 1.15rem; font-weight: 700; color: var(--color-text); }
-
-
-@media (min-width: 769px) {
-    #nav-menu {
-        flex: 1;
-        display: flex !important;
-        padding-left: 4rem;
-    }
-    .nav-toggle {
-        display: none !important;
-    }
-}
-
-
-@media (max-width: 768px) {
-    header {
-        max-width: 100%;
-        border-radius: 0;
-        top: 0;
-        margin: 0;
-        border: none;
-    }
-    .nav-toggle {
-        display: block !important;
-    }
-    #nav-menu {
-        display: none !important;
-        width: 100%;
-        margin-top: 1rem;
-    }
-    #nav-menu.active {
-        display: block !important;
-    }
-    nav ul {
-        flex-direction: column;
-        gap: 0.5rem;
-        align-items: flex-start;
-    }
-    nav ul li {
-        width: 100%;
-    }
-    nav ul li a {
-        display: block;
-        width: 100%;
-        padding: 0.75rem 1rem;
-    }
-    .header-inner {
-        flex-wrap: wrap;
-    }
-}
-
-
-.analytics-grid-new {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 1.5rem;
-    max-width: 1200px;
-    margin: 0 auto 3rem auto;
-    padding: 0 2rem;
-}
-
-@media (max-width: 768px) {
-    .features-grid {
-        grid-template-columns: 1fr;
-    }
-    
-    .module-container {
-        grid-template-columns: 1fr;
-    }
-    
-    .analytics-grid-new {
-        grid-template-columns: 1fr;
-        padding: 0 1rem;
-    }
-    
-
-    form input[type="text"], form input[type="tel"], form input[type="password"], 
-    form input[type="number"], form input[type="email"], form select, form .btn, form button {
-        width: 100% !important;
-        padding: 1rem !important;
-        font-size: 1.1rem !important;
-    }
-}

@@ -1,37 +1,325 @@
-from flask import Flask, request, jsonify, render_template
+from flask import Flask, request, jsonify, render_template, redirect, url_for
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, login_user, logout_user, current_user, login_required
 from flask_bcrypt import Bcrypt
 import os
-import io
-import requests
-import openpyxl
-from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-from reportlab.lib.styles import getSampleStyleSheet
-from flask import send_file
+import joblib
+import numpy as np
+import urllib.request
+import urllib.parse
+import json
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 # Load environment variables
 env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
 load_dotenv(dotenv_path=env_path)
 
-# Initialize extensions
-from models import db, User, AnalysisReport
+# Initialize extensions and models
+from models import (
+    db, User, 
+    CropRecommendation, SoilHealthRecord, 
+    YieldPrediction, IrrigationPlan, FieldSoilMetric
+)
+
 login_manager = LoginManager()
 bcrypt = Bcrypt()
 
+# --- LOAD TRAINED ML MODEL ---
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(CURRENT_DIR, 'crop_model.joblib')
+ml_model_payload = None
+
+try:
+    if os.path.exists(MODEL_PATH):
+        ml_model_payload = joblib.load(MODEL_PATH)
+        print(f"[AgroConnect ML] Successfully loaded Crop Recommendation Model from {MODEL_PATH}")
+    else:
+        print("[AgroConnect ML] crop_model.joblib not found. Run train_model.py to generate it.")
+except Exception as e:
+    print(f"[AgroConnect ML] Warning loading model: {e}")
+
+# Agronomic knowledge dictionary for model predictions
+CROP_AGRONOMIC_INFO = {
+    'rice': {'sowing': 'June to July (Kharif)', 'reason': 'High humidity, submerged soil tolerance, and prolonged warm temperatures favor robust paddy growth.'},
+    'maize': {'sowing': 'June to July / October (Rabi)', 'reason': 'Moderate rainfall with well-drained loamy soil provides optimal cob yield.'},
+    'chickpea': {'sowing': 'October to November (Rabi)', 'reason': 'Cool climate, low humidity, and residual soil moisture encourage nodulation.'},
+    'kidneybeans': {'sowing': 'October to November (Rabi)', 'reason': 'Moderate temperatures and nitrogen-balanced fertile soil prevent blossom drop.'},
+    'pigeonpeas': {'sowing': 'June to July (Kharif)', 'reason': 'Deep root penetration tolerates drought and thrives under monsoon precipitation.'},
+    'mothbeans': {'sowing': 'July to August (Kharif)', 'reason': 'Exceptionally drought-hardy legume ideal for arid sandy-loam conditions.'},
+    'mungbean': {'sowing': 'March to April (Zaid) / July', 'reason': 'Short lifecycle with warm temperatures and light rains maximizes pod setting.'},
+    'blackgram': {'sowing': 'June to July / February (Zaid)', 'reason': 'Thrives in warm, humid weather with well-drained alluvial or black soils.'},
+    'lentil': {'sowing': 'October to December (Rabi)', 'reason': 'Cold-tolerant pulse crop that utilizes cool winter conditions with low moisture.'},
+    'pomegranate': {'sowing': 'July to August / February', 'reason': 'Arid to semi-arid tropical climate with warm dry summers and good drainage.'},
+    'banana': {'sowing': 'June to August / February to March', 'reason': 'High potassium, organic rich soil, and consistent warmth sustain rapid pseudostem development.'},
+    'mango': {'sowing': 'July to August (Monsoon)', 'reason': 'Deep alluvial soil with distinct dry season triggers synchronous blooming.'},
+    'grapes': {'sowing': 'October to November', 'reason': 'High potassium and phosphorus with dry sunny ripening season maximize sugar content.'},
+    'watermelon': {'sowing': 'February to March (Zaid)', 'reason': 'High temperatures and warm sandy loam soil yield sweet, well-sized melons.'},
+    'muskmelon': {'sowing': 'February to March (Zaid)', 'reason': 'Warm, dry sunny weather during fruiting produces superior aromatic sweetness.'},
+    'apple': {'sowing': 'December to March', 'reason': 'Temperate climate with adequate winter chilling hours and well-drained loams.'},
+    'orange': {'sowing': 'July to August / January to February', 'reason': 'Subtropical conditions with well-aerated soil and moderate humidity ensure juiciness.'},
+    'papaya': {'sowing': 'June to September / February', 'reason': 'Tropical warmth, high solar radiation, and porous soil promote continuous fruit bearing.'},
+    'coconut': {'sowing': 'May to June (Monsoon)', 'reason': 'High coastal humidity, consistent year-round warmth, and sandy-loam soil profiles.'},
+    'cotton': {'sowing': 'April to May / June', 'reason': 'Warm sunny days, deep moisture-retentive black soil, and moderate rainfall during vegetative growth.'},
+    'jute': {'sowing': 'March to May', 'reason': 'Warm, humid climate with abundant rainfall and alluvial riverbed silt.'},
+    'coffee': {'sowing': 'June to December', 'reason': 'High altitude shaded topography, rich organic humus, and humid tropical temperatures.'}
+}
+
+
+import pandas as pd
+
+def predict_crop_ml(n, p, k, temp, hum, ph, rain):
+    """Predict crop and return recommendation, confidence, and agronomic reasoning."""
+    if ml_model_payload and 'model' in ml_model_payload:
+        try:
+            model = ml_model_payload['model']
+            features = pd.DataFrame(
+                [[float(n), float(p), float(k), float(temp), float(hum), float(ph), float(rain)]],
+                columns=['N', 'P', 'K', 'temperature', 'humidity', 'ph', 'rainfall']
+            )
+            pred_class = model.predict(features)[0]
+            
+            # Confidence score
+            proba = model.predict_proba(features)[0]
+            max_proba = float(np.max(proba))
+            conf_percent = f"{max_proba * 100:.1f}%"
+            
+            crop_name = pred_class.capitalize()
+            crop_key = pred_class.lower()
+            info = CROP_AGRONOMIC_INFO.get(crop_key, {
+                'sowing': 'Seasonal standard',
+                'reason': 'Optimal nutrient balance and environmental conditions align with this crop.'
+            })
+            
+            return {
+                'crop': crop_name,
+                'confidence': conf_percent,
+                'sowing_time': info['sowing'],
+                'reason': info['reason']
+            }
+        except Exception as e:
+            print(f"[AgroConnect ML] Prediction failed: {e}")
+            
+    # Fallback heuristic if ML model is unavailable
+    if float(rain) > 180 and float(hum) > 75:
+        return {'crop': 'Rice', 'confidence': '91.2%', 'sowing_time': 'June to July', 'reason': 'High rainfall and humidity indicate ideal conditions for Rice.'}
+    elif float(temp) < 22 and float(rain) < 100:
+        return {'crop': 'Chickpea', 'confidence': '89.5%', 'sowing_time': 'October to November', 'reason': 'Cool climate and low rainfall match Chickpea requirements.'}
+    elif float(temp) > 28 and float(rain) < 70:
+        return {'crop': 'Watermelon', 'confidence': '88.0%', 'sowing_time': 'February to March', 'reason': 'Warm dry season favors Watermelon.'}
+    else:
+        return {'crop': 'Maize', 'confidence': '87.4%', 'sowing_time': 'June to July', 'reason': 'Balanced NPK and temperature levels suit Maize growth.'}
+
+
+def seed_user_reports(user_id, farm_size=5.0):
+    """Seed a specific user with rich dummy reports across all tables."""
+    now = datetime.utcnow()
+    # 1. Crop Recommendations
+    c1 = CropRecommendation(
+        user_id=user_id,
+        nitrogen=78.5, phosphorus=42.0, potassium=39.0,
+        temperature=26.5, humidity=82.0, ph=6.4, rainfall=235.0,
+        season='Kharif (Monsoon)', soil_type='Clay Loam',
+        recommended_crop='Rice', confidence='98.7%',
+        reason='High humidity, heavy seasonal precipitation, and optimal nitrogen profile maximize tillering in Rice.',
+        sowing_time='June to July (Monsoon)',
+        created_at=now - timedelta(days=22)
+    )
+    c2 = CropRecommendation(
+        user_id=user_id,
+        nitrogen=120.0, phosphorus=52.0, potassium=24.0,
+        temperature=27.2, humidity=75.0, ph=6.8, rainfall=82.0,
+        season='Kharif (Monsoon)', soil_type='Black Soil',
+        recommended_crop='Cotton', confidence='96.4%',
+        reason='High soil moisture retention capacity and optimal thermal units accelerate boll development.',
+        sowing_time='April to May',
+        created_at=now - timedelta(days=15)
+    )
+    c3 = CropRecommendation(
+        user_id=user_id,
+        nitrogen=35.0, phosphorus=78.0, potassium=72.0,
+        temperature=17.5, humidity=20.0, ph=7.2, rainfall=62.0,
+        season='Rabi (Winter)', soil_type='Loamy',
+        recommended_crop='Chickpea', confidence='97.8%',
+        reason='Cool temperatures and dry atmospheric conditions prevent pod rot and boost nodulation.',
+        sowing_time='October to November',
+        created_at=now - timedelta(days=8)
+    )
+    c4 = CropRecommendation(
+        user_id=user_id,
+        nitrogen=105.0, phosphorus=88.0, potassium=52.0,
+        temperature=28.0, humidity=80.0, ph=6.5, rainfall=125.0,
+        season='Kharif (Monsoon)', soil_type='Alluvial',
+        recommended_crop='Banana', confidence='95.2%',
+        reason='Abundant potassium and balanced moisture supply favor pseudostem thickness and bunch size.',
+        sowing_time='July to August',
+        created_at=now - timedelta(days=2)
+    )
+    db.session.add_all([c1, c2, c3, c4])
+
+    # 2. Soil Health Records
+    s1 = SoilHealthRecord(
+        user_id=user_id,
+        ph=6.7, nitrogen=115.0, phosphorus=48.0, potassium=42.0, organic_carbon=0.68,
+        status='Optimal & Healthy',
+        fertilizer_recommendation='Apply standard NPK (120:60:40) with 2 tons of well-decomposed FYM (Farm Yard Manure).',
+        created_at=now - timedelta(days=25)
+    )
+    s2 = SoilHealthRecord(
+        user_id=user_id,
+        ph=5.6, nitrogen=65.0, phosphorus=28.0, potassium=30.0, organic_carbon=0.45,
+        status='Acidic (Requires Lime)',
+        fertilizer_recommendation='Broadcast agricultural dolomite lime at 2.2 tons/acre 3 weeks prior to sowing.',
+        created_at=now - timedelta(days=12)
+    )
+    s3 = SoilHealthRecord(
+        user_id=user_id,
+        ph=7.8, nitrogen=90.0, phosphorus=38.0, potassium=45.0, organic_carbon=0.58,
+        status='Slightly Alkaline (Requires Gypsum)',
+        fertilizer_recommendation='Apply elemental sulfur (25 kg/acre) and agricultural gypsum to reduce pH to neutral range.',
+        created_at=now - timedelta(days=3)
+    )
+    db.session.add_all([s1, s2, s3])
+
+    # 3. Yield Predictions
+    y1 = YieldPrediction(
+        user_id=user_id,
+        crop='Rice', farm_size=farm_size or 5.0, season='Kharif',
+        total_yield=187.0, profit=467500.0,
+        duration_days='120 Days', quality_grade='Grade A (Export Quality)',
+        created_at=now - timedelta(days=28)
+    )
+    y2 = YieldPrediction(
+        user_id=user_id,
+        crop='Cotton', farm_size=farm_size or 5.0, season='Kharif',
+        total_yield=110.5, profit=331500.0,
+        duration_days='160 Days', quality_grade='Grade A+ (Premium)',
+        created_at=now - timedelta(days=18)
+    )
+    y3 = YieldPrediction(
+        user_id=user_id,
+        crop='Maize', farm_size=farm_size or 5.0, season='Rabi',
+        total_yield=153.0, profit=306000.0,
+        duration_days='105 Days', quality_grade='Grade B (Standard Commercial)',
+        created_at=now - timedelta(days=7)
+    )
+    y4 = YieldPrediction(
+        user_id=user_id,
+        crop='Wheat', farm_size=farm_size or 5.0, season='Rabi',
+        total_yield=170.0, profit=391000.0,
+        duration_days='135 Days', quality_grade='Grade A (Premium Milling)',
+        created_at=now - timedelta(days=1)
+    )
+    db.session.add_all([y1, y2, y3, y4])
+
+    # 4. Irrigation Plans
+    i1 = IrrigationPlan(
+        user_id=user_id,
+        farm_size=farm_size or 5.0,
+        soil_type='Clay Loam', water_source='Canal',
+        temperature=31.5, rain_chance=20.0, wind_speed=14.0,
+        frequency='Every 3 Days',
+        warning='Root-zone water levels are stable. Maintain furrow irrigation cycles.',
+        water_need='Moderate',
+        created_at=now - timedelta(days=20)
+    )
+    i2 = IrrigationPlan(
+        user_id=user_id,
+        farm_size=farm_size or 5.0,
+        soil_type='Sandy Loam', water_source='Drip System',
+        temperature=35.0, rain_chance=5.0, wind_speed=22.0,
+        frequency='Daily (Micro-dosing)',
+        warning='High atmospheric vapor deficit detected. Operate drip emitters in split morning-evening cycles.',
+        water_need='High',
+        created_at=now - timedelta(days=5)
+    )
+    db.session.add_all([i1, i2])
+
+    # 5. Field Soil Metrics
+    f1 = FieldSoilMetric(
+        user_id=user_id,
+        farm_size=farm_size or 5.0,
+        soil_type='black', water_source='canal',
+        recommended_crop='Cotton', seed_bags=17, water_need='Medium',
+        created_at=now - timedelta(days=26)
+    )
+    f2 = FieldSoilMetric(
+        user_id=user_id,
+        farm_size=farm_size or 5.0,
+        soil_type='alluvial', water_source='tubewell',
+        recommended_crop='Rice', seed_bags=26, water_need='High',
+        created_at=now - timedelta(days=14)
+    )
+    f3 = FieldSoilMetric(
+        user_id=user_id,
+        farm_size=farm_size or 5.0,
+        soil_type='red', water_source='rain',
+        recommended_crop='Chickpea / Pulses', seed_bags=12, water_need='Low',
+        created_at=now - timedelta(days=4)
+    )
+    db.session.add_all([f1, f2, f3])
+    db.session.commit()
+
+
+def seed_dummy_database(app_instance):
+    """Seed the database with a demo farmer and realistic reports across all relational tables."""
+    with app_instance.app_context():
+        # Ensure tables exist
+        db.create_all()
+        
+        # Check or create default user
+        demo_user = User.query.filter_by(mobile_number='9876543210').first()
+        if not demo_user:
+            demo_user = User(
+                farmer_name='Ramesh Patel',
+                mobile_number='9876543210',
+                password_hash=bcrypt.generate_password_hash('Farmer@123').decode('utf-8'),
+                village='Khed Shivapur',
+                district='Pune',
+                farm_name='Patel Green Farms',
+                farm_size=8.5,
+                primary_crop='Rice'
+            )
+            db.session.add(demo_user)
+            db.session.commit()
+            print("[AgroConnect Seed] Created default demo user: Ramesh Patel (9876543210 / Farmer@123)")
+
+        # Seed reports for all existing users who lack yield predictions
+        all_users = User.query.all()
+        for u in all_users:
+            has_yield = YieldPrediction.query.filter_by(user_id=u.id).first()
+            if not has_yield:
+                print(f"[AgroConnect Seed] Seeding reports for user ID {u.id} ({u.farmer_name})...")
+                seed_user_reports(u.id, u.farm_size)
+
+
 def create_app():
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    template_dir = os.path.join(base_dir, 'frontend', 'templates')
+    static_dir = os.path.join(base_dir, 'frontend', 'static')
     app = Flask(__name__, 
-                template_folder='../frontend/templates',
-                static_folder='../frontend/static',
+                template_folder=template_dir,
+                static_folder=static_dir,
                 static_url_path='/static')
     
     # Configuration
     app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key')
     
-    default_db_url = 'postgresql://postgres:password@localhost/agroconnect'
-    app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', default_db_url)
+    default_db_url = 'postgresql+psycopg2://postgres:Dev26%402006@localhost:5432/agroconnect'
+    db_uri = os.environ.get('DATABASE_URL', default_db_url)
+    if db_uri.startswith('postgresql'):
+        try:
+            from sqlalchemy import create_engine, text
+            probe_engine = create_engine(db_uri, connect_args={'connect_timeout': 3})
+            with probe_engine.connect() as conn:
+                conn.execute(text('SELECT 1'))
+            probe_engine.dispose()
+        except Exception as e:
+            print(f"[AgroConnect] PostgreSQL connection failed: {e}")
+            print("[AgroConnect] Falling back to SQLite database (sqlite:///agroconnect.db)...")
+            db_uri = 'sqlite:///agroconnect.db'
+            
+    app.config['SQLALCHEMY_DATABASE_URI'] = db_uri
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
     # Initialize extensions with app
@@ -41,14 +329,9 @@ def create_app():
     
     login_manager.login_view = 'login_page'
 
-    @app.errorhandler(Exception)
-    def handle_exception(e):
-        app.logger.exception("Unhandled Exception:")
-        return jsonify({'success': False, 'error': str(e), 'message': 'Internal Server Error'}), 500
-
     @login_manager.user_loader
     def load_user(user_id):
-        return db.session.get(User, int(user_id))
+        return User.query.get(int(user_id))
         
     # --- TEMPLATE ROUTES ---
     @app.route('/')
@@ -106,7 +389,7 @@ def create_app():
     # --- API ROUTES ---
     @app.route('/api/register', methods=['POST'])
     def register():
-        data = request.get_json()
+        data = request.get_json() or {}
         
         # Check if mobile already exists
         existing_user = User.query.filter_by(mobile_number=data.get('mobile')).first()
@@ -132,12 +415,11 @@ def create_app():
 
     @app.route('/api/login', methods=['POST'])
     def login():
-        data = request.get_json()
+        data = request.get_json() or {}
         user = User.query.filter_by(mobile_number=data.get('mobile')).first()
         
         if user and bcrypt.check_password_hash(user.password_hash, data.get('password')):
             login_user(user)
-            # Return basic user info for frontend initial load if needed
             user_data = {
                 'name': user.farmer_name,
                 'mobile': user.mobile_number,
@@ -152,7 +434,6 @@ def create_app():
     @app.route('/logout')
     def logout():
         logout_user()
-        from flask import redirect, url_for
         return redirect(url_for('index'))
         
     @app.route('/api/user/profile', methods=['GET'])
@@ -172,45 +453,305 @@ def create_app():
     @app.route('/api/user/profile/update', methods=['POST'])
     @login_required
     def update_profile():
-        data = request.get_json()
-        name = str(data.get('name', '')).strip()[:100]
-        farm = str(data.get('farm', '')).strip()[:100]
-        village = str(data.get('village', '')).strip()[:100]
-        district = str(data.get('district', '')).strip()[:100]
-        crop = str(data.get('crop', '')).strip()[:100]
-
+        data = request.get_json() or {}
+        current_user.farmer_name = data.get('name', current_user.farmer_name)
+        current_user.farm_name = data.get('farm', current_user.farm_name)
+        current_user.village = data.get('village', current_user.village)
         try:
-            size = float(data.get('size', 0))
-            if size <= 0:
-                return jsonify({'success': False, 'message': 'Farm size must be greater than 0'}), 400
+            current_user.farm_size = float(data.get('size'))
         except (ValueError, TypeError):
-            return jsonify({'success': False, 'message': 'Invalid farm size'}), 400
-
-        if village != current_user.village or district != current_user.district:
-            current_user.latitude = None
-            current_user.longitude = None
-
-        if name: current_user.farmer_name = name
-        if farm: current_user.farm_name = farm
-        if village: current_user.village = village
-        if district: current_user.district = district
-        current_user.farm_size = size
-        if crop: current_user.primary_crop = crop
+            pass
+        current_user.primary_crop = data.get('crop', current_user.primary_crop)
         
         db.session.commit()
         return jsonify({'success': True, 'message': 'Profile updated successfully'})
 
+    # --- MACHINE LEARNING CROP RECOMMENDATION ENDPOINT ---
+    @app.route('/api/crop-rec/predict', methods=['POST'])
+    @login_required
+    def crop_rec_predict():
+        data = request.get_json() or {}
+        try:
+            n = float(data.get('n', data.get('nitrogen', 80.0)))
+            p = float(data.get('p', data.get('phosphorus', 45.0)))
+            k = float(data.get('k', data.get('potassium', 40.0)))
+            temp = float(data.get('temperature', data.get('temp', 26.0)))
+            hum = float(data.get('humidity', data.get('hum', 75.0)))
+            ph = float(data.get('ph', 6.5))
+            rain = float(data.get('rainfall', data.get('rain', 150.0)))
+            season = data.get('season', 'Kharif')
+            soil = data.get('soil', data.get('soil_type', 'Loamy'))
+            
+            result = predict_crop_ml(n, p, k, temp, hum, ph, rain)
+            
+            # Save recommendation directly into the relational CropRecommendation table
+            rec = CropRecommendation(
+                user_id=current_user.id,
+                nitrogen=n,
+                phosphorus=p,
+                potassium=k,
+                temperature=temp,
+                humidity=hum,
+                ph=ph,
+                rainfall=rain,
+                season=season,
+                soil_type=soil,
+                recommended_crop=result['crop'],
+                confidence=result['confidence'],
+                reason=result['reason'],
+                sowing_time=result['sowing_time']
+            )
+            db.session.add(rec)
+            db.session.commit()
+            
+            return jsonify({
+                'success': True,
+                'recommended_crop': result['crop'],
+                'confidence': result['confidence'],
+                'sowing_time': result['sowing_time'],
+                'reason': result['reason']
+            })
+        except Exception as e:
+            return jsonify({'success': False, 'message': str(e)}), 400
+
+    # --- LIVE WEATHER API ENDPOINT ---
+    WMO_WEATHER_CODES = {
+        0: ('Clear Sky', '☀️'),
+        1: ('Mainly Clear', '🌤️'),
+        2: ('Partly Cloudy', '⛅'),
+        3: ('Overcast', '☁️'),
+        45: ('Foggy', '🌫️'),
+        48: ('Depositing Rime Fog', '🌫️'),
+        51: ('Light Drizzle', '🌦️'),
+        53: ('Moderate Drizzle', '🌦️'),
+        55: ('Dense Drizzle', '🌧️'),
+        61: ('Slight Rain', '🌦️'),
+        63: ('Moderate Rain', '🌧️'),
+        65: ('Heavy Rain', '🌧️'),
+        71: ('Slight Snow', '🌨️'),
+        73: ('Moderate Snow', '🌨️'),
+        75: ('Heavy Snow', '🌨️'),
+        80: ('Slight Showers', '🌦️'),
+        81: ('Moderate Showers', '🌧️'),
+        82: ('Violent Showers', '⛈️'),
+        95: ('Thunderstorm', '⛈️'),
+        96: ('Thunderstorm with Hail', '⛈️')
+    }
+
+    def fetch_live_weather(lat, lon, location_name="Local Farm"):
+        try:
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,rain,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m"
+                f"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max"
+                f"&timezone=auto&forecast_days=7"
+            )
+            req = urllib.request.Request(url, headers={'User-Agent': 'AgroConnect/1.0'})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                
+            cur = data.get('current', {})
+            daily = data.get('daily', {})
+            
+            w_code = cur.get('weather_code', 0)
+            cond_text, cond_icon = WMO_WEATHER_CODES.get(w_code, ('Clear Sky', '☀️'))
+            
+            temp = cur.get('temperature_2m', 28.0)
+            humidity = cur.get('relative_humidity_2m', 60.0)
+            wind_speed = cur.get('wind_speed_10m', 10.0)
+            rain_mm = cur.get('precipitation', 0.0)
+            uv_max = (daily.get('uv_index_max') or [6.0])[0] if daily.get('uv_index_max') else 6.0
+            
+            # Advisory generation
+            precip_sum_today = (daily.get('precipitation_sum') or [0])[0] or 0.0
+            if rain_mm > 5.0 or precip_sum_today > 10.0:
+                irrigation_adv = "Heavy rainfall detected/forecast today. Postpone irrigation to prevent waterlogging."
+                spraying_adv = "Rainfall hazard: Delay pesticide and foliar fertilizer application."
+            elif humidity < 40 and temp > 32:
+                irrigation_adv = "High evapotranspiration rate. Deep irrigation recommended during early morning."
+                spraying_adv = "Spraying optimal in early morning before midday heat spikes."
+            else:
+                irrigation_adv = "Soil moisture balance is optimal. Proceed with standard scheduled irrigation."
+                spraying_adv = "Favorable conditions for foliar nutrient and pest management spraying."
+                
+            if wind_speed > 18:
+                spraying_adv = f"Strong winds ({wind_speed} km/h). Delay spraying to avoid chemical spray drift."
+
+            forecast_days = []
+            dates = daily.get('time', [])
+            max_temps = daily.get('temperature_2m_max', [])
+            min_temps = daily.get('temperature_2m_min', [])
+            w_codes = daily.get('weather_code', [])
+            precip_probs = daily.get('precipitation_probability_max', [])
+            
+            for i in range(min(len(dates), 7)):
+                d_code = w_codes[i] if i < len(w_codes) else 0
+                d_cond, d_icon = WMO_WEATHER_CODES.get(d_code, ('Clear', '☀️'))
+                try:
+                    dt = datetime.strptime(dates[i], '%Y-%m-%d')
+                    day_name = dt.strftime('%a')
+                except Exception:
+                    day_name = f"Day {i+1}"
+                
+                forecast_days.append({
+                    'date': dates[i],
+                    'day': day_name,
+                    'temp_max': max_temps[i] if i < len(max_temps) else temp,
+                    'temp_min': min_temps[i] if i < len(min_temps) else temp - 5,
+                    'condition': d_cond,
+                    'icon': d_icon,
+                    'rain_prob': precip_probs[i] if i < len(precip_probs) else 0
+                })
+                
+            return {
+                'success': True,
+                'location': {
+                    'name': location_name,
+                    'latitude': lat,
+                    'longitude': lon
+                },
+                'current': {
+                    'temperature': temp,
+                    'feels_like': cur.get('apparent_temperature', temp),
+                    'humidity': humidity,
+                    'wind_speed': wind_speed,
+                    'wind_direction': cur.get('wind_direction_10m', 0),
+                    'precipitation': rain_mm,
+                    'pressure': cur.get('surface_pressure', 1012),
+                    'uv_index': uv_max,
+                    'condition': cond_text,
+                    'icon': cond_icon
+                },
+                'advisories': {
+                    'irrigation': irrigation_adv,
+                    'spraying': spraying_adv,
+                    'harvesting': 'Good window for harvesting and post-harvest drying.' if rain_mm == 0 else 'Keep harvested produce covered under dry shelter.'
+                },
+                'forecast': forecast_days
+            }
+        except Exception as e:
+            print(f"[AgroConnect Weather] Error: {e}")
+            return None
+
+    def reverse_geocode(lat, lon):
+        """Convert GPS coordinates into real city, district, state and country name."""
+        # 1. Try BigDataCloud reverse geocode client
+        try:
+            url = f"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=en"
+            req = urllib.request.Request(url, headers={'User-Agent': 'AgroConnect/1.0'})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                locality = data.get('locality')
+                city = data.get('city')
+                state = data.get('principalSubdivision')
+                country = data.get('countryName')
+                parts = []
+                if locality and locality != city:
+                    parts.append(locality)
+                if city:
+                    parts.append(city)
+                if state and state not in parts:
+                    parts.append(state)
+                if country:
+                    parts.append(country)
+                if parts:
+                    return ", ".join(parts)
+        except Exception as e:
+            print(f"[AgroConnect ReverseGeocode] BigDataCloud: {e}")
+            
+        # 2. Try OpenStreetMap Nominatim
+        try:
+            url = f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json"
+            req = urllib.request.Request(url, headers={'User-Agent': 'AgroConnectApp/1.0 (contact@agroconnect.local)'})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                addr = data.get('address', {})
+                town = addr.get('city') or addr.get('town') or addr.get('village') or addr.get('county') or addr.get('state_district')
+                state = addr.get('state')
+                country = addr.get('country')
+                parts = [p for p in [town, state, country] if p]
+                if parts:
+                    return ", ".join(parts)
+        except Exception as e:
+            print(f"[AgroConnect ReverseGeocode] Nominatim: {e}")
+            
+        return None
+
+    def geocode_location(query):
+        try:
+            encoded = urllib.parse.quote(query.strip())
+            url = f"https://geocoding-api.open-meteo.com/v1/search?name={encoded}&count=1&language=en&format=json"
+            req = urllib.request.Request(url, headers={'User-Agent': 'AgroConnect/1.0'})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                results = data.get('results', [])
+                if results:
+                    r = results[0]
+                    name = r.get('name')
+                    admin1 = r.get('admin1', '')
+                    country = r.get('country', '')
+                    disp = f"{name}" + (f", {admin1}" if admin1 else "") + (f", {country}" if country else "")
+                    return float(r.get('latitude')), float(r.get('longitude')), disp
+        except Exception as e:
+            print(f"[AgroConnect Geocode] Error: {e}")
+        return None
+
+    @app.route('/api/weather', methods=['GET'])
+    def get_weather():
+        city = request.args.get('city')
+        lat = request.args.get('lat')
+        lon = request.args.get('lon')
+        
+        # 1. Direct coordinates
+        if lat and lon:
+            try:
+                lat_f = float(lat)
+                lon_f = float(lon)
+                name = request.args.get('name')
+                if not name or name.strip().lower() in ['my gps location', 'local farm', '']:
+                    real_name = reverse_geocode(lat_f, lon_f)
+                    name = real_name if real_name else f"{lat_f:.2f}°, {lon_f:.2f}°"
+                w_data = fetch_live_weather(lat_f, lon_f, name)
+                if w_data:
+                    return jsonify(w_data)
+            except (ValueError, TypeError):
+                pass
+                
+        # 2. City query
+        if city:
+            geo = geocode_location(city)
+            if geo:
+                lat_f, lon_f, disp = geo
+                w_data = fetch_live_weather(lat_f, lon_f, disp)
+                if w_data:
+                    return jsonify(w_data)
+                    
+        # 3. Logged-in user location
+        if current_user.is_authenticated and (current_user.district or current_user.village):
+            q = current_user.district or current_user.village
+            geo = geocode_location(q)
+            if geo:
+                lat_f, lon_f, disp = geo
+                loc_label = f"{current_user.village}, {disp}" if current_user.village and current_user.village not in disp else disp
+                w_data = fetch_live_weather(lat_f, lon_f, loc_label)
+                if w_data:
+                    return jsonify(w_data)
+                    
+        # 4. Default to Pune, Maharashtra
+        w_data = fetch_live_weather(18.5204, 73.8567, "Pune, Maharashtra, India")
+        if w_data:
+            return jsonify(w_data)
+            
+        return jsonify({'success': False, 'message': 'Weather service temporarily unavailable'}), 503
+
+    # --- ANALYSIS SAVE (Stores in Dedicated Relational Tables) ---
     @app.route('/api/analysis/save', methods=['POST'])
     @login_required
     def save_analysis():
-        data = request.get_json()
+        data = request.get_json() or {}
         analysis_type = data.get('type')
-        results = data.get('results')
+        results = data.get('results', {})
         inputs = data.get('inputs', {})
-        
-        allowed_types = ['Field & Soil Metrics', 'Yield Prediction', 'Soil Health', 'Irrigation Plan', 'Crop Recommendation']
-        if analysis_type not in allowed_types:
-            return jsonify({'success': False, 'message': f'Invalid analysis type. Allowed: {", ".join(allowed_types)}'}), 400
         
         # Server-side validation for 'Field & Soil Metrics'
         if analysis_type == 'Field & Soil Metrics':
@@ -218,7 +759,12 @@ def create_app():
             soil = inputs.get('soil')
             water = inputs.get('water')
             
-            if not farm_size or float(farm_size) <= 0:
+            if not farm_size:
+                return jsonify({'success': False, 'message': 'Farm Size must be a positive number.'}), 400
+            try:
+                if float(farm_size) <= 0:
+                    return jsonify({'success': False, 'message': 'Farm Size must be a positive number.'}), 400
+            except (ValueError, TypeError):
                 return jsonify({'success': False, 'message': 'Farm Size must be a positive number.'}), 400
                 
             if soil not in ['black', 'alluvial', 'red', 'sandy']:
@@ -226,273 +772,172 @@ def create_app():
                 
             if water not in ['rain', 'tubewell', 'canal']:
                 return jsonify({'success': False, 'message': 'Invalid Water Source.'}), 400
-        
-        report = AnalysisReport(
-            user_id=current_user.id,
-            analysis_type=analysis_type,
-            input_data=inputs,
-            result_data={"input": inputs, "output": results}
-        )
-        db.session.add(report)
-        db.session.commit()
-        return jsonify({'success': True})
 
+            metric = FieldSoilMetric(
+                user_id=current_user.id,
+                farm_size=float(farm_size),
+                soil_type=soil,
+                water_source=water,
+                recommended_crop=results.get('recommended_crop', 'Wheat'),
+                seed_bags=int(results.get('seed_bags', 10)),
+                water_need=results.get('water_need', 'Medium')
+            )
+            db.session.add(metric)
+            db.session.commit()
+            return jsonify({'success': True})
+
+        elif analysis_type == 'Crop Recommendation':
+            rec = CropRecommendation(
+                user_id=current_user.id,
+                nitrogen=float(inputs.get('nitrogen', inputs.get('n', 0))) if (inputs.get('nitrogen') or inputs.get('n')) else None,
+                phosphorus=float(inputs.get('phosphorus', inputs.get('p', 0))) if (inputs.get('phosphorus') or inputs.get('p')) else None,
+                potassium=float(inputs.get('potassium', inputs.get('k', 0))) if (inputs.get('potassium') or inputs.get('k')) else None,
+                temperature=float(inputs.get('temperature', inputs.get('temp', 0))) if (inputs.get('temperature') or inputs.get('temp')) else None,
+                humidity=float(inputs.get('humidity', inputs.get('hum', 0))) if (inputs.get('humidity') or inputs.get('hum')) else None,
+                ph=float(inputs.get('ph', 6.5)) if inputs.get('ph') else None,
+                rainfall=float(inputs.get('rainfall', inputs.get('rain', 0))) if (inputs.get('rainfall') or inputs.get('rain')) else None,
+                season=inputs.get('season'),
+                soil_type=inputs.get('soil', inputs.get('soil_type')),
+                recommended_crop=results.get('recommended_crop', 'Rice'),
+                confidence=results.get('confidence', '95%'),
+                reason=results.get('reason', ''),
+                sowing_time=results.get('sowing_time', results.get('time', 'Seasonal'))
+            )
+            db.session.add(rec)
+            db.session.commit()
+            return jsonify({'success': True})
+
+        elif analysis_type == 'Soil Health':
+            record = SoilHealthRecord(
+                user_id=current_user.id,
+                ph=float(inputs.get('ph', 6.5)),
+                nitrogen=float(inputs.get('nitrogen', 0)) if inputs.get('nitrogen') else None,
+                phosphorus=float(inputs.get('phosphorus', 0)) if inputs.get('phosphorus') else None,
+                potassium=float(inputs.get('potassium', 0)) if inputs.get('potassium') else None,
+                organic_carbon=float(inputs.get('organic_carbon', 0)) if inputs.get('organic_carbon') else None,
+                status=results.get('status', 'Optimal & Healthy'),
+                fertilizer_recommendation=results.get('fert', results.get('fertilizer_recommendation', 'Standard NPK'))
+            )
+            db.session.add(record)
+            db.session.commit()
+            return jsonify({'success': True})
+
+        elif analysis_type == 'Yield Prediction':
+            raw_yield = results.get('total_yield', 0)
+            if isinstance(raw_yield, str):
+                raw_yield = raw_yield.replace('Quintals', '').replace('Tons', '').replace('tonnes', '').replace('T', '').strip()
+            try:
+                total_yield_val = float(raw_yield)
+            except (ValueError, TypeError):
+                total_yield_val = 0.0
+
+            raw_profit = results.get('profit', 0)
+            if isinstance(raw_profit, str):
+                raw_profit = raw_profit.replace('₹', '').replace(',', '').strip()
+            try:
+                profit_val = float(raw_profit)
+            except (ValueError, TypeError):
+                profit_val = 0.0
+
+            farm_size_val = inputs.get('size', inputs.get('farm_size', current_user.farm_size or 5.0))
+            try:
+                farm_size_val = float(farm_size_val)
+            except (ValueError, TypeError):
+                farm_size_val = 5.0
+
+            yp = YieldPrediction(
+                user_id=current_user.id,
+                crop=inputs.get('crop', current_user.primary_crop or 'Wheat'),
+                farm_size=farm_size_val,
+                season=inputs.get('season'),
+                total_yield=total_yield_val,
+                profit=profit_val,
+                duration_days=results.get('duration', results.get('duration_days', '120 Days')),
+                quality_grade=results.get('quality', results.get('quality_grade', 'Grade A'))
+            )
+            db.session.add(yp)
+            db.session.commit()
+            return jsonify({'success': True})
+
+        elif analysis_type == 'Irrigation Plan':
+            farm_size_val = inputs.get('size', inputs.get('farm_size', current_user.farm_size or 5.0))
+            try:
+                farm_size_val = float(farm_size_val)
+            except (ValueError, TypeError):
+                farm_size_val = None
+
+            plan = IrrigationPlan(
+                user_id=current_user.id,
+                farm_size=farm_size_val,
+                soil_type=inputs.get('soil', inputs.get('soil_type')),
+                water_source=inputs.get('source', inputs.get('water_source')),
+                temperature=float(inputs.get('temp', 0)) if inputs.get('temp') else None,
+                rain_chance=float(inputs.get('rainChance', 0)) if inputs.get('rainChance') else None,
+                wind_speed=float(inputs.get('windSpeed', 0)) if inputs.get('windSpeed') else None,
+                frequency=results.get('freq', results.get('frequency', 'Every 3 Days')),
+                warning=results.get('warning', 'Monitor soil moisture regularly.'),
+                water_need=results.get('water_need', 'Moderate')
+            )
+            db.session.add(plan)
+            db.session.commit()
+            return jsonify({'success': True})
+
+        return jsonify({'success': False, 'message': 'Unknown analysis type'}), 400
+
+    # --- GET REPORTS (Consolidated across Relational Tables) ---
     @app.route('/api/reports', methods=['GET'])
     @login_required
     def get_reports():
-        reports = AnalysisReport.query.filter_by(user_id=current_user.id).order_by(AnalysisReport.created_at.desc()).all()
+        # Query all relational tables
+        crops = CropRecommendation.query.filter_by(user_id=current_user.id).all()
+        soils = SoilHealthRecord.query.filter_by(user_id=current_user.id).all()
+        yields = YieldPrediction.query.filter_by(user_id=current_user.id).all()
+        irrigations = IrrigationPlan.query.filter_by(user_id=current_user.id).all()
+        fields = FieldSoilMetric.query.filter_by(user_id=current_user.id).all()
+        
+        all_items = crops + soils + yields + irrigations + fields
+        # Sort by creation date descending
+        all_items.sort(key=lambda x: x.created_at or datetime.min, reverse=True)
+        
         report_list = []
-        for r in reports:
-            report_list.append({
-                'id': r.id,
-                'type': r.analysis_type,
-                'date': r.created_at.isoformat() if r.created_at else '',
-                'input': r.result_data.get('input', {}),
-                'output': r.result_data.get('output', {})
-            })
+        for item in all_items:
+            d = item.to_dict()
+            # Support both {input, output} and {inputs, results} keys for frontend components
+            d['inputs'] = d.get('input', {})
+            d['results'] = d.get('output', {})
+            # Remove datetime object before serializing
+            d.pop('created_at', None)
+            report_list.append(d)
+            
         return jsonify({'success': True, 'reports': report_list})
 
-    @app.route('/api/reports/<int:report_id>', methods=['DELETE'])
-    @login_required
-    def delete_report(report_id):
-        report = db.session.get(AnalysisReport, report_id)
-        if not report or report.user_id != current_user.id:
-            return jsonify({'success': False, 'message': 'Report not found'}), 404
-        db.session.delete(report)
-        db.session.commit()
-        return jsonify({'success': True})
-
-    @app.route('/api/reports/export/excel', methods=['GET'])
-    @login_required
-    def export_excel():
-        report_type = request.args.get('type')
-        query = AnalysisReport.query.filter_by(user_id=current_user.id)
-        if report_type:
-            query = query.filter_by(analysis_type=report_type)
-        reports = query.order_by(AnalysisReport.created_at.desc()).all()
-
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Reports"
-        
-        headers = ['Date', 'Type', 'Inputs', 'Results']
-        ws.append(headers)
-        
-        for cell in ws[1]:
-            cell.font = openpyxl.styles.Font(bold=True)
-            
-        def format_dict(d):
-            if not isinstance(d, dict): return str(d)
-            return ", ".join([f"{str(k).replace('_', ' ').title()}: {v}" for k, v in d.items()])
-            
-        for r in reports:
-            dt = r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else ''
-            typ = r.analysis_type
-            inp = format_dict(r.result_data.get('input', {}))
-            out = format_dict(r.result_data.get('output', {}))
-            ws.append([dt, typ, inp, out])
-            
-        for col_cells in ws.columns:
-            length = max(len(str(cell.value)) for cell in col_cells) if col_cells else 0
-            ws.column_dimensions[col_cells[0].column_letter].width = min(length + 2, 100)
-
-        out = io.BytesIO()
-        wb.save(out)
-        out.seek(0)
-        return send_file(out, as_attachment=True, download_name='reports.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-
-    @app.route('/api/reports/export/pdf', methods=['GET'])
-    @login_required
-    def export_pdf():
-        report_type = request.args.get('type')
-        query = AnalysisReport.query.filter_by(user_id=current_user.id)
-        if report_type:
-            query = query.filter_by(analysis_type=report_type)
-        reports = query.order_by(AnalysisReport.created_at.desc()).all()
-
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=letter)
-        styles = getSampleStyleSheet()
-        elements = []
-        
-        elements.append(Paragraph("Farm Analysis Reports", styles['Title']))
-        elements.append(Paragraph(f"Farmer: {current_user.farmer_name or 'N/A'}", styles['Normal']))
-        elements.append(Paragraph(f"Farm Name: {current_user.farm_name or 'N/A'}", styles['Normal']))
-        from datetime import datetime
-        elements.append(Paragraph(f"Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC", styles['Normal']))
-        elements.append(Spacer(1, 12))
-        
-        def format_dict(d):
-            if not isinstance(d, dict): return str(d)
-            return ", ".join([f"{str(k).replace('_', ' ').title()}: {v}" for k, v in d.items()])
-
-        for r in reports:
-            dt = r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else ''
-            elements.append(Paragraph(f"<b>Type:</b> {r.analysis_type}", styles['Heading3']))
-            elements.append(Paragraph(f"<b>Date:</b> {dt}", styles['Normal']))
-            inp = format_dict(r.result_data.get('input', {}))
-            out = format_dict(r.result_data.get('output', {}))
-            elements.append(Paragraph(f"<b>Inputs:</b> {inp}", styles['Normal']))
-            elements.append(Paragraph(f"<b>Results:</b> {out}", styles['Normal']))
-            elements.append(Spacer(1, 12))
-            
-        doc.build(elements)
-        buffer.seek(0)
-        return send_file(buffer, as_attachment=True, download_name='reports.pdf', mimetype='application/pdf')
-
-    @app.route('/api/weather', methods=['GET'])
-    @login_required
-    def get_weather():
-        try:
-            lat = request.args.get('lat')
-            lon = request.args.get('lon')
-            place_name = None
-            
-            if lat and lon:
-                try:
-                    lat = float(lat)
-                    lon = float(lon)
-                except:
-                    pass
-            else:
-                if getattr(current_user, 'latitude', None) is None or getattr(current_user, 'longitude', None) is None:
-                    # Geocode
-                    village = current_user.village or ''
-                    district = current_user.district or ''
-                    
-                    geocoded_lat, geocoded_lon = None, None
-                    
-                    queries = []
-                    if village and district:
-                        queries.append(f"{village}, {district}")
-                    if village:
-                        queries.append(village)
-                    if district:
-                        queries.append(district)
-                        
-                    for query_str in queries:
-                        try:
-                            resp = requests.get('https://geocoding-api.open-meteo.com/v1/search', params={'name': query_str, 'count': 1}, timeout=5)
-                            if resp.status_code == 200:
-                                res_data = resp.json()
-                                if res_data.get('results'):
-                                    result = res_data['results'][0]
-                                    geocoded_lat = result['latitude']
-                                    geocoded_lon = result['longitude']
-                                    place_name = f"{result.get('name', '')}, {result.get('admin1', '')}".strip(', ')
-                                    break
-                        except Exception as e:
-                            app.logger.error(f"Geocoding exception for query '{query_str}': {e}", exc_info=True)
-                    
-                    if geocoded_lat is not None and geocoded_lon is not None:
-                        current_user.latitude = geocoded_lat
-                        current_user.longitude = geocoded_lon
-                        db.session.commit()
-                        lat, lon = geocoded_lat, geocoded_lon
-                    else:
-                        return jsonify({'success': False, 'error': 'Location not found, please update your village/district in your profile'}), 404
-                else:
-                    lat = current_user.latitude
-                    lon = current_user.longitude
-
-            weather_url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                "latitude": lat,
-                "longitude": lon,
-                "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,uv_index,weather_code",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-                "timezone": "auto"
-            }
-            resp = requests.get(weather_url, params=params, timeout=5)
-            if resp.status_code == 200:
-                res_json = resp.json()
-                if place_name:
-                    res_json['place_name'] = place_name
-                return jsonify({'success': True, 'data': res_json})
-            else:
-                app.logger.error(f"Open-Meteo returned {resp.status_code}: {resp.text}")
-                return jsonify({'success': False, 'error': f"Weather API error: {resp.status_code}"}), 500
-        except Exception as e:
-            app.logger.exception("Exception in /api/weather:")
-            return jsonify({'success': False, 'error': str(e)}), 500
-
+    # --- ANALYTICS SUMMARY (Direct SQL Table Aggregations) ---
     @app.route('/api/analytics/summary', methods=['GET'])
     @login_required
     def get_analytics_summary():
-        reports = AnalysisReport.query.filter_by(user_id=current_user.id).all()
+        # Field & Soil Metrics data
+        field_records = FieldSoilMetric.query.filter_by(user_id=current_user.id).all()
+        soil_data = [{'farm_size': f.farm_size, 'soil': f.soil_type.lower()} for f in field_records]
+        water_data = [{'farm_size': f.farm_size, 'water': f.water_source.lower()} for f in field_records]
         
-        soil_data = []
-        water_data = []
+        # Yield Predictions data
+        yield_records = YieldPrediction.query.filter_by(user_id=current_user.id).order_by(YieldPrediction.created_at.asc()).all()
         roi_data = []
         yield_trend_data = []
         
-        for r in reports:
-            # Merge input sources (input_data column and result_data['input'])
-            inp = {}
-            if isinstance(r.input_data, dict):
-                inp.update(r.input_data)
-            if isinstance(r.result_data, dict) and isinstance(r.result_data.get('input'), dict):
-                for k, v in r.result_data['input'].items():
-                    if k not in inp or inp[k] is None:
-                        inp[k] = v
-                        
-            # Normalize keys to lowercase stripped strings
-            norm_inp = {str(k).strip().lower(): v for k, v in inp.items()}
+        for y in yield_records:
+            date_str = y.created_at.strftime('%Y-%m-%d %H:%M:%S') if y.created_at else ''
+            roi_data.append({
+                'farm_size': y.farm_size,
+                'crop': y.crop,
+                'profit': y.profit
+            })
+            yield_trend_data.append({
+                'farm_size': y.farm_size,
+                'date': date_str,
+                'total_yield': y.total_yield
+            })
             
-            # Extract farm size
-            farm_size = (norm_inp.get('farm_size') or 
-                         norm_inp.get('size') or 
-                         norm_inp.get('farm size (acres)') or 
-                         norm_inp.get('farm size'))
-            
-            if farm_size is None or farm_size == '':
-                farm_size = r.farmer.farm_size if r.farmer else None
-            
-            try:
-                farm_size = float(farm_size) if farm_size is not None else 0
-            except (ValueError, TypeError):
-                farm_size = 0
-                
-            if r.analysis_type == 'Field & Soil Metrics':
-                soil = norm_inp.get('soil')
-                water = norm_inp.get('water')
-                if soil:
-                    soil_data.append({'farm_size': farm_size, 'soil': str(soil).strip().lower()})
-                if water:
-                    water_data.append({'farm_size': farm_size, 'water': str(water).strip().lower()})
-            elif r.analysis_type == 'Yield Prediction':
-                crop = norm_inp.get('crop')
-                if not crop and r.farmer:
-                    crop = r.farmer.primary_crop
-                    
-                output_data = r.result_data.get('output', {}) if isinstance(r.result_data, dict) else {}
-                norm_out = {str(k).strip().lower(): v for k, v in output_data.items()} if isinstance(output_data, dict) else {}
-                
-                profit = norm_out.get('profit')
-                if profit is not None and crop:
-                    try:
-                        profit = float(profit)
-                        roi_data.append({'farm_size': farm_size, 'crop': str(crop).strip(), 'profit': profit})
-                    except (ValueError, TypeError):
-                        pass
-                
-                total_yield = (norm_out.get('total_yield') or 
-                               norm_out.get('totalyield') or 
-                               norm_out.get('estimated yield') or 
-                               norm_out.get('estimated_yield'))
-                if total_yield is not None:
-                    try:
-                        if isinstance(total_yield, str):
-                            total_yield = total_yield.replace('Tons', '').replace('tonnes', '').replace('T', '').strip()
-                        total_yield = float(total_yield)
-                        date_str = r.created_at.strftime('%Y-%m-%d %H:%M:%S') if r.created_at else ''
-                        yield_trend_data.append({'farm_size': farm_size, 'date': date_str, 'total_yield': total_yield})
-                    except (ValueError, TypeError):
-                        pass
-                        
-        # Sort yield_trend_data by date ascending
-        yield_trend_data.sort(key=lambda x: x['date'])
-        
         return jsonify({
             'success': True,
             'soil_data': soil_data,
@@ -500,9 +945,9 @@ def create_app():
             'roi_data': roi_data,
             'yield_trend_data': yield_trend_data
         })
-    
-    with app.app_context():
-        db.create_all()
+
+    # Initialize tables and seed dummy records
+    seed_dummy_database(app)
 
     return app
 

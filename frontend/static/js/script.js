@@ -89,14 +89,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            var step1 = document.getElementById('step-1');
-            var step2 = document.getElementById('step-2');
-            var step3 = document.getElementById('step-3');
-
-            if (step1 && step2) {
-                step1.classList.remove('active');
-                step2.classList.add('active');
-            }
 
             var resultContainer = document.getElementById('result-container');
             resultContainer.style.display = 'block';
@@ -160,10 +152,6 @@ document.addEventListener('DOMContentLoaded', function() {
                     cap.textContent = 'Current user data';
                 });
 
-                if (step2 && step3) {
-                    step2.classList.remove('active');
-                    step3.classList.add('active');
-                }
 
                 if (successModal && successModalTitle && successModalBody) {
                     successModalTitle.innerHTML = '<span class="modal-header-icon">🌾</span> Analysis Completed!';
@@ -216,5 +204,41 @@ document.addEventListener('DOMContentLoaded', function() {
                 document.body.classList.remove('modal-open');
             }
         });
+    });
+
+    // Dropdown menu click & touch toggle
+    var dropdownElements = document.querySelectorAll('.dropdown');
+    dropdownElements.forEach(function(dd) {
+        var trigger = dd.querySelector('.dropbtn');
+        if (trigger) {
+            trigger.addEventListener('click', function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                var isOpen = dd.classList.contains('open');
+                // Close other dropdowns
+                dropdownElements.forEach(function(other) {
+                    if (other !== dd) other.classList.remove('open');
+                });
+                dd.classList.toggle('open', !isOpen);
+            });
+        }
+    });
+
+    // Close dropdowns on outside click
+    document.addEventListener('click', function(e) {
+        if (!e.target.closest('.dropdown')) {
+            dropdownElements.forEach(function(dd) {
+                dd.classList.remove('open');
+            });
+        }
+    });
+
+    // Close dropdown on Escape key
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') {
+            dropdownElements.forEach(function(dd) {
+                dd.classList.remove('open');
+            });
+        }
     });
 });
