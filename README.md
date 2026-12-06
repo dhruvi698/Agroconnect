@@ -26,14 +26,6 @@ A farmer portal for crop, soil and irrigation planning, with saved reports and a
 | Frontend | HTML, CSS, Vanilla JavaScript, Plotly.js |
 | External API | Open-Meteo |
 
-## Screenshots
-
-> Add screenshots to a `screenshots/` folder and link them here.
-
-| Dashboard | Report |
-|---|---|
-| ![Dashboard](screenshots/dashboard.png) | ![Report](screenshots/report.png) |
-
 ## Getting Started
 
 ### Prerequisites
@@ -106,12 +98,3 @@ Agroconnect/
 - [ ] Deployment (Render / Railway)
 - [ ] Multi-language support
 - [ ] Crop price trends
-
-## Author
-
-**Dhruvi** – B.Tech AIML, Nirma University
-[GitHub](https://github.com/dhruvi698)
-
-## License
-
-Released for academic use. Add a `LICENSE` file if you want to open it up.
